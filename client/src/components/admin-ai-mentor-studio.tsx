@@ -122,6 +122,7 @@ export default function AdminAiMentorStudio({
   const [knowledgeText, setKnowledgeText] = useState(
     toMultiline(defaults.knowledgeSources),
   );
+  const [uploadingSourceIndex, setUploadingSourceIndex] = useState<number | null>(null);
 
   const { data, isLoading } = useQuery({
     queryKey: ["/api/admin/ai/settings"],
@@ -308,6 +309,42 @@ export default function AdminAiMentorStudio({
         fileIndex === index ? { ...file, ...patch } : file,
       ),
     }));
+  };
+
+  const handleKnowledgeUpload = async (index: number, file?: File) => {
+    if (!file) return;
+
+    setUploadingSourceIndex(index);
+    try {
+      const response = await fetch(`/api/admin/ai/knowledge/upload/${index}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "x-file-name": encodeURIComponent(file.name),
+          "x-admin-password": adminPassword,
+        },
+        body: file,
+      });
+      const body = await response.json();
+      if (!response.ok) {
+        throw new Error(body.message || "Upload failed");
+      }
+
+      handleKnowledgeFileChange(index, body.knowledgeFile);
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/ai/settings"] });
+      toast({
+        title: "File uploaded",
+        description: `${file.name} is now stored on the server and ready to sync.`,
+      });
+    } catch (error) {
+      toast({
+        title: "Upload failed",
+        description: error instanceof Error ? error.message : "Could not upload this file.",
+        variant: "destructive",
+      });
+    } finally {
+      setUploadingSourceIndex(null);
+    }
   };
 
   const handleKnowledgeFileRemove = (index: number) => {
@@ -799,15 +836,38 @@ export default function AdminAiMentorStudio({
                       />
                     </div>
                     <div className="space-y-2">
-                      <Label>Source path</Label>
+                      <Label>Uploaded server path</Label>
                       <Input
                         value={file.sourcePath}
+                        readOnly
+                        placeholder="Choose a file below to upload it to the server"
                         onChange={(event: ChangeEvent<HTMLInputElement>) =>
                           handleKnowledgeFileChange(index, {
                             sourcePath: event.target.value,
                           })
                         }
                       />
+                    </div>
+                    <div className="space-y-2 md:col-span-2">
+                      <Label htmlFor={`knowledge-upload-${index}`}>Upload or replace file</Label>
+                      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                        <Input
+                          id={`knowledge-upload-${index}`}
+                          type="file"
+                          accept=".pdf,.doc,.docx,.txt,.md,.json,.csv,.pptx,.xlsx,.zip"
+                          disabled={uploadingSourceIndex !== null}
+                          onChange={(event) => {
+                            void handleKnowledgeUpload(index, event.target.files?.[0]);
+                            event.currentTarget.value = "";
+                          }}
+                        />
+                        {uploadingSourceIndex === index && (
+                          <span className="text-sm text-slate-500">Uploading to server...</span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-500">
+                        PDF, Word, text, CSV, spreadsheet, presentation, or ZIP. Maximum 50 MB per upload.
+                      </p>
                     </div>
                   </div>
 
