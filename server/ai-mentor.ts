@@ -1,7 +1,8 @@
-import { access, readFile } from "node:fs/promises";
+import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
-import { basename, extname } from "node:path";
-import type { Express } from "express";
+import { basename, extname, join, resolve } from "node:path";
+import express, { type Express } from "express";
+import { randomUUID } from "node:crypto";
 import AdmZip from "adm-zip";
 import OpenAI, { toFile } from "openai";
 import { and, asc, desc, eq } from "drizzle-orm";
@@ -93,6 +94,7 @@ const SUPPORTED_KNOWLEDGE_EXTENSIONS = new Set([
   ".pptx",
   ".xlsx",
 ]);
+const MAX_KNOWLEDGE_UPLOAD_BYTES = 50 * 1024 * 1024;
 
 let memorySettings: HydratedAiMentorSettings | null = null;
 let memoryConversations: AiConversation[] = [];
@@ -1104,6 +1106,71 @@ export function registerAiMentorRoutes(app: Express) {
 
     return next();
   };
+
+  app.post(
+    "/api/admin/ai/knowledge/upload/:sourceIndex",
+    requireAdmin,
+    express.raw({ type: "application/octet-stream", limit: MAX_KNOWLEDGE_UPLOAD_BYTES }),
+    async (req: any, res) => {
+      try {
+        const { settings } = await getSettings();
+        const sourceIndex = Number(req.params.sourceIndex);
+        const file = settings.knowledgeFiles[sourceIndex];
+        let originalName = String(req.headers["x-file-name"] || "");
+        try {
+          originalName = decodeURIComponent(originalName);
+        } catch {
+          return res.status(400).json({ message: "Invalid uploaded filename." });
+        }
+        const extension = extname(originalName).toLowerCase();
+        const data = req.body;
+
+        if (!file || !Number.isInteger(sourceIndex)) {
+          return res.status(404).json({ message: "Knowledge source not found." });
+        }
+        if (!originalName || (!SUPPORTED_KNOWLEDGE_EXTENSIONS.has(extension) && extension !== ".zip")) {
+          return res.status(400).json({
+            message: "Choose a PDF, DOC, DOCX, TXT, MD, JSON, CSV, PPTX, XLSX, or ZIP file.",
+          });
+        }
+        if (!Buffer.isBuffer(data) || data.length === 0) {
+          return res.status(400).json({ message: "The selected file is empty." });
+        }
+
+        const uploadDirectory = resolve(
+          process.env.AI_MENTOR_UPLOAD_DIR || join(process.cwd(), "uploads", "ai-mentor"),
+        );
+        await mkdir(uploadDirectory, { recursive: true });
+        const storedName = `${randomUUID()}${extension}`;
+        const storedPath = join(uploadDirectory, storedName);
+        await writeFile(storedPath, data, { flag: "wx" });
+
+        const nextKnowledgeFiles = settings.knowledgeFiles.map((source, index) =>
+          index === sourceIndex
+            ? {
+                ...source,
+                sourcePath: storedPath,
+                syncStatus: "pending" as const,
+                lastSyncedAt: null,
+                openaiFileId: null,
+                vectorStoreFileId: null,
+                uploadedFilename: basename(originalName),
+                lastError: null,
+              }
+            : source,
+        );
+        const saved = await persistSettings({ knowledgeFiles: nextKnowledgeFiles });
+
+        res.json({
+          knowledgeFile: saved.settings.knowledgeFiles[sourceIndex],
+          storageMode: saved.storageMode,
+        });
+      } catch (error) {
+        console.error("AI Mentor: failed to store knowledge upload:", error);
+        res.status(500).json({ message: "Could not save the uploaded knowledge file on the server." });
+      }
+    },
+  );
 
   app.get("/api/ai/settings", requireAuth, async (_req: any, res) => {
     try {
